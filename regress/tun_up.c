@@ -7,6 +7,7 @@
 #include <windows.h>
 #endif
 
+#include "test_admin.h"
 #include "tuntap.h"
 
 int
@@ -16,11 +17,18 @@ main(void)
 	struct device *dev;
 
 	ret = 0;
+	TEST_REQUIRE_ADMIN();
 	dev = tuntap_init();
-	if (tuntap_start(dev, TUNTAP_MODE_TUNNEL, 0) == -1) {
+	if (tuntap_start(dev, TUNTAP_MODE_TUNNEL, TUNTAP_ID_ANY) == -1) {
+		ret = 1;
+		goto clean;
+	}
+
+	if (tuntap_up(dev) == -1) {
 		ret = 1;
 	}
 
+clean:
 	tuntap_destroy(dev);
 	return ret;
 }

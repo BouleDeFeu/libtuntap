@@ -1,8 +1,8 @@
 #!/bin/sh
 
-# test35: Create a tap0 persistent device and release it
+# Create a tap0 persistent device and destroy it
 
-TEST="$(pwd)/helper35"
+TEST="$(pwd)/tap_persist_destroy_helper"
 TARGET='tap0'
 TYPE='tap'
 
@@ -18,9 +18,9 @@ if ! $TEST; then
 	exit 1
 fi
 
-# The interface SHOULD exists
-if ! ifcheck "$TARGET"; then
+# The interface should NOT exists
+if ifcheck "$TARGET"; then
+	ifdel "$TARGET" "$TYPE"
 	exit 1
 fi
-ifdel "$TARGET" "$TYPE"
 exit 0

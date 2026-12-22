@@ -7,26 +7,22 @@
 #include <windows.h>
 #endif
 
+#include "test_admin.h"
 #include "tuntap.h"
 
 int
 main(void)
 {
+	int ret;
 	struct device *dev;
 
+	ret = 0;
+	TEST_REQUIRE_ADMIN();
 	dev = tuntap_init();
-	if (tuntap_start(dev, TUNTAP_MODE_TUNNEL, TUNTAP_ID_ANY) == -1) {
-		return 1;
-	}
-
-	if (tuntap_set_ip(dev, "fe80:1:2:3:4:5:6:7", 64) == -1) {
-		return 1;
-	}
-
-	if (tuntap_up(dev) == -1) {
-		return 1;
+	if (tuntap_start(dev, TUNTAP_MODE_TUNNEL, 0) == -1) {
+		ret = 1;
 	}
 
 	tuntap_destroy(dev);
-	return 0;
+	return ret;
 }

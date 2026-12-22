@@ -7,27 +7,28 @@
 #include <windows.h>
 #endif
 
+#include "test_admin.h"
 #include "tuntap.h"
-
-/* This test SHOULD fail, it's normal */
 
 int
 main(void)
 {
-	int ret;
 	struct device *dev;
 
-	ret = 1;
+	TEST_REQUIRE_ADMIN();
 	dev = tuntap_init();
 	if (tuntap_start(dev, TUNTAP_MODE_TUNNEL, TUNTAP_ID_ANY) == -1) {
-		goto clean;
+		return 1;
 	}
 
-	if (tuntap_set_hwaddr(dev, "random") == -1) {
-		ret = 0;
+	if (tuntap_up(dev) == -1) {
+		return 1;
 	}
 
-clean:
+	if (tuntap_set_ip(dev, "1.2.3.4", 24) == -1) {
+		return 1;
+	}
+
 	tuntap_destroy(dev);
-	return ret;
+	return 0;
 }

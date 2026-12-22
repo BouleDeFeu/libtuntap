@@ -7,7 +7,10 @@
 #include <windows.h>
 #endif
 
+#include "test_admin.h"
 #include "tuntap.h"
+
+/* This test SHOULD fail, it's normal */
 
 int
 main(void)
@@ -15,15 +18,15 @@ main(void)
 	int ret;
 	struct device *dev;
 
-	ret = 0;
+	ret = 1;
+	TEST_REQUIRE_ADMIN();
 	dev = tuntap_init();
 	if (tuntap_start(dev, TUNTAP_MODE_TUNNEL, TUNTAP_ID_ANY) == -1) {
-		ret = 1;
 		goto clean;
 	}
 
-	if (tuntap_up(dev) == -1) {
-		ret = 1;
+	if (tuntap_set_hwaddr(dev, "random") == -1) {
+		ret = 0;
 	}
 
 clean:
