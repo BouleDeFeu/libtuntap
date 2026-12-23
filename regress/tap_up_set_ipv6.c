@@ -11,7 +11,7 @@
 
 /*
  * This test seems to pass on Windows, but it's not true.
- * tuntap_up() should be call _after_ tuntap_set_ip(), as in test17.c
+ * tuntap_up() should be call _after_ tuntap_set_ip(), as in tap_set_ipv4_up.c
  *
  * Fuck.
  */
@@ -33,7 +33,7 @@ main(void)
 		goto clean;
 	}
 
-	if (tuntap_set_ip(dev, "1.2.3.4", 24) == -1) {
+	if (tuntap_set_ip(dev, "fe80:1:2:3:4:5:6:7", 64) == -1) {
 		ret = 1;
 	}
 

@@ -1,9 +1,9 @@
 #!/bin/sh
 
-# test34: Create a tun0 persistent device and destroy it
+# Create a tun1 persistent device and release it
 
-TEST="$(pwd)/helper34"
-TARGET='tun0'
+TEST="$(pwd)/tun_persist_release_helper"
+TARGET='tun1'
 TYPE='tun'
 
 if [ "$(uname)" = Linux ]; then
@@ -18,9 +18,9 @@ if ! $TEST; then
 	exit 1
 fi
 
-# The interface should NOT exists
-if ifcheck "$TARGET"; then
-	ifdel "$TARGET" "$TYPE"
+# The interface SHOULD exists
+if ! ifcheck "$TARGET"; then
 	exit 1
 fi
+ifdel "$TARGET" "$TYPE"
 exit 0

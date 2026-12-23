@@ -14,164 +14,67 @@
  * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
  */
 
+/*
+ * Windows dispatch layer. Implements the public tuntap API and routes each
+ * call to the backend the device was started with:
+ *   - dev->sys != NULL -> wintun  (tuntap-windows-wintun.c, layer 3)
+ *   - dev->sys == NULL -> tap     (tuntap-windows-tap.c, layer 2)
+ * The backend interface is declared in tuntap-windows.h.
+ */
+
 #include <sys/types.h>
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <strsafe.h>
-#include <time.h>
 
 #include "private.h"
+#include "tuntap-windows.h"
 #include "tuntap.h"
 
-#include <wbemidl.h>
-
-/* From OpenVPN tap driver, common.h */
-#define TAP_CONTROL_CODE(request, method) CTL_CODE(FILE_DEVICE_UNKNOWN, request, method, FILE_ANY_ACCESS)
-#define TAP_IOCTL_GET_MAC TAP_CONTROL_CODE(1, METHOD_BUFFERED)
-#define TAP_IOCTL_GET_VERSION TAP_CONTROL_CODE(2, METHOD_BUFFERED)
-#define TAP_IOCTL_GET_MTU TAP_CONTROL_CODE(3, METHOD_BUFFERED)
-#define TAP_IOCTL_GET_INFO TAP_CONTROL_CODE(4, METHOD_BUFFERED)
-#define TAP_IOCTL_CONFIG_POINT_TO_POINT TAP_CONTROL_CODE(5, METHOD_BUFFERED)
-#define TAP_IOCTL_SET_MEDIA_STATUS TAP_CONTROL_CODE(6, METHOD_BUFFERED)
-#define TAP_IOCTL_CONFIG_DHCP_MASQ TAP_CONTROL_CODE(7, METHOD_BUFFERED)
-#define TAP_IOCTL_GET_LOG_LINE TAP_CONTROL_CODE(8, METHOD_BUFFERED)
-#define TAP_IOCTL_CONFIG_DHCP_SET_OPT TAP_CONTROL_CODE(9, METHOD_BUFFERED)
-#define TAP_IOCTL_CONFIG_TUN TAP_CONTROL_CODE(10, METHOD_BUFFERED)
-
-/* Windows registry crap */
-#define MAX_KEY_LENGTH 255
-#define MAX_VALUE_NAME 16383
-#define NETWORK_ADAPTERS                                                                                                                                       \
-	"SYSTEM\\CurrentControlSet\\Control\\Class\\{4D36E972-E325-11CE-BFC1-"                                                                                 \
-	"08002BE10318}"
-
-/* From OpenVPN tap driver, proto.h */
-typedef unsigned long IPADDR;
-
-/* This one is from Fabien Pichot, in the tNETacle source code */
-static LPWSTR
-formated_error(LPWSTR pMessage, DWORD m, ...)
+/*
+ * Log a Windows error code as a human-readable message. FormatMessageW
+ * allocates a wide-char buffer; convert it to UTF-8 for tuntap_log() and
+ * free it again. This one is from Fabien Pichot, in the tNETacle source
+ * code.
+ */
+void
+tuntap_win_log_error(int level, DWORD errcode)
 {
-	LPWSTR pBuffer = NULL;
+	LPWSTR wbuf;
+	char buf[512];
+	DWORD n;
 
-	va_list args = NULL;
-	va_start(args, m);
-
-	FormatMessage(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_ALLOCATE_BUFFER, pMessage, m, 0, (LPSTR)&pBuffer, 0, &args);
-
-	va_end(args);
-
-	return pBuffer;
-}
-
-/* TODO: Rework to be more generic and allow arbitrary key modification (MTU and
- * stuff) */
-static char **
-reg_query(char *key_name, int id)
-{
-	HKEY adapters, adapter;
-	DWORD i, ret, len;
-	char **deviceids;
-	int devicecnt;
-	DWORD sub_keys = 0;
-
-	deviceids = malloc(sizeof(char *));
-	*deviceids = NULL; /* sentinel */
-	devicecnt = 1;
-
-	ret = RegOpenKeyEx(HKEY_LOCAL_MACHINE, TEXT(key_name), 0, KEY_READ, &adapters);
-	if (ret != ERROR_SUCCESS) {
-		tuntap_log(TUNTAP_LOG_ERR, (const char *)formated_error(L"%1%0", ret));
-		return NULL;
-	}
-
-	ret = RegQueryInfoKey(adapters, NULL, NULL, NULL, &sub_keys, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
-	if (ret != ERROR_SUCCESS) {
-		tuntap_log(TUNTAP_LOG_ERR, (const char *)formated_error(L"%1%0", ret));
-		return NULL;
-	}
-
-	if (sub_keys <= 0) {
-		tuntap_log(TUNTAP_LOG_DEBUG, "Wrong registry key");
-		return NULL;
-	}
-
-	/* Walk througt all adapters */
-	for (i = 0; i < sub_keys; i++) {
-		char new_key[MAX_KEY_LENGTH];
-		char data[256];
-		TCHAR key[MAX_KEY_LENGTH];
-		DWORD keylen = MAX_KEY_LENGTH;
-
-		/* Get the adapter key name */
-		ret = RegEnumKeyEx(adapters, i, key, &keylen, NULL, NULL, NULL, NULL);
-		if (ret != ERROR_SUCCESS) {
-			continue;
+	wbuf = NULL;
+	n = FormatMessageW(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_IGNORE_INSERTS, NULL, errcode,
+	                   MAKELANGID(LANG_NEUTRAL, SUBLANG_DEFAULT), (LPWSTR)&wbuf, 0, NULL);
+	if (n == 0 || wbuf == NULL) {
+		(void)snprintf(buf, sizeof buf, "Windows error %lu", (unsigned long)errcode);
+	} else {
+		/* Strip the trailing whitespace FormatMessageW appends */
+		while (n > 0 && (wbuf[n - 1] == L'\r' || wbuf[n - 1] == L'\n' || wbuf[n - 1] == L' ' || wbuf[n - 1] == L'\t')) {
+			wbuf[--n] = L'\0';
 		}
-
-		/* Append it to NETWORK_ADAPTERS and open it */
-		snprintf(new_key, sizeof new_key, "%s\\%s", key_name, key);
-		ret = RegOpenKeyEx(HKEY_LOCAL_MACHINE, TEXT(new_key), 0, KEY_READ, &adapter);
-		if (ret != ERROR_SUCCESS) {
-			continue;
+		if (WideCharToMultiByte(CP_UTF8, 0, wbuf, -1, buf, sizeof buf, NULL, NULL) == 0) {
+			(void)snprintf(buf, sizeof buf, "Windows error %lu", (unsigned long)errcode);
 		}
-
-		/* Check its values */
-		len = sizeof data;
-		ret = RegQueryValueEx(adapter, "ComponentId", NULL, NULL, (LPBYTE)data, &len);
-		if (ret != ERROR_SUCCESS) {
-			/* This value doesn't exist in this adaptater tree */
-			goto clean;
-		}
-		/* If its a tap adapter, its all good */
-		if (strncmp(data, "tap", 3) == 0 || strncmp(data, "root\\tap", 8) == 0) {
-			DWORD type;
-
-			len = sizeof data;
-			ret = RegQueryValueEx(adapter, "DeviceInstanceId", NULL, &type, (LPBYTE)data, &len);
-			if (ret != ERROR_SUCCESS) {
-				tuntap_log(TUNTAP_LOG_INFO, (const char *)formated_error(L"%1", ret));
-				goto clean;
-			}
-			int idx = 0;
-			if (1 == sscanf(data, "ROOT\\NET\\%i", &idx)) {
-				if (TUNTAP_ID_ANY == id || idx == id) {
-					len = sizeof data;
-					ret = RegQueryValueEx(adapter, "NetCfgInstanceId", NULL, &type, (LPBYTE)data, &len);
-					if (ret != ERROR_SUCCESS) {
-						tuntap_log(TUNTAP_LOG_INFO, (const char *)formated_error(L"%1", ret));
-						goto clean;
-					}
-					/* append to result list */
-					deviceids[devicecnt - 1] = strdup(data);
-					deviceids = realloc(deviceids, (++devicecnt) * sizeof(char *));
-					deviceids[devicecnt - 1] = NULL;
-				}
-			}
-		}
-	clean:
-		RegCloseKey(adapter);
+		LocalFree(wbuf);
 	}
-	RegCloseKey(adapters);
-	return deviceids;
+	tuntap_log(level, buf);
 }
 
 void
 tuntap_sys_destroy(struct device *dev)
 {
-	(void)dev;
-	return;
+	if (dev->sys != NULL) {
+		tuntap_wintun_stop(dev);
+	}
+	/* The TAP handle is closed by tuntap_release(). */
 }
 
 int
 tuntap_start(struct device *dev, int mode, int tun)
 {
-	HANDLE tun_fd;
-	// char *deviceid;
-	char buf[60];
-
 	/* Don't re-initialise a previously started device */
 	if (dev->tun_fd != TUNFD_INVALID_VALUE) {
 		return -1;
@@ -183,171 +86,106 @@ tuntap_start(struct device *dev, int mode, int tun)
 	}
 
 	if (mode == TUNTAP_MODE_TUNNEL) {
-		tuntap_log(TUNTAP_LOG_NOTICE, "Layer 3 tunneling is not implemented");
-		return -1;
-	} else if (mode != TUNTAP_MODE_ETHERNET) {
-		tuntap_log(TUNTAP_LOG_ERR, "Invalid parameter 'mode'");
-		return -1;
+		return tuntap_wintun_start(dev, tun);
+	} else if (mode == TUNTAP_MODE_ETHERNET) {
+		return tuntap_tap_start(dev, tun);
 	}
 
-	/* get a list of candidate adapters, "tun" may be TUNTAP_ID_ANY */
-	char **deviceids = reg_query(NETWORK_ADAPTERS, tun);
-
-	/* loop through adapters open first available */
-	tun_fd = TUNFD_INVALID_VALUE;
-	for (char **idptr = deviceids; *idptr != NULL; ++idptr) {
-		snprintf(buf, sizeof buf, "\\\\.\\Global\\%s.tap", *idptr);
-		tun_fd = CreateFile(buf, GENERIC_WRITE | GENERIC_READ, 0, 0, OPEN_EXISTING, FILE_ATTRIBUTE_SYSTEM | FILE_FLAG_OVERLAPPED, 0);
-		if (tun_fd != TUNFD_INVALID_VALUE) {
-			break;
-		}
-	}
-
-	/* clean up device id list */
-	for (char **idptr = deviceids; *idptr != NULL; ++idptr) {
-		free(*idptr);
-	}
-	free(deviceids);
-
-	if (tun_fd == TUNFD_INVALID_VALUE) {
-		int errcode = GetLastError();
-		if (NOERROR == errcode) {
-			tuntap_log(TUNTAP_LOG_ERR, "Nonexisting device requested");
-		} else {
-			tuntap_log(TUNTAP_LOG_ERR, (const char *)formated_error(L"%1%0", errcode));
-		}
-		return -1;
-	}
-
-	dev->tun_fd = tun_fd;
-	return 0;
+	tuntap_log(TUNTAP_LOG_ERR, "Invalid parameter 'mode'");
+	return -1;
 }
 
 void
 tuntap_release(struct device *dev)
 {
-	(void)CloseHandle(dev->tun_fd);
+	if (dev->sys != NULL) {
+		tuntap_wintun_stop(dev);
+	} else {
+		tuntap_tap_stop(dev);
+	}
+	dev->tun_fd = TUNFD_INVALID_VALUE;
 	free(dev);
 }
 
 char *
 tuntap_get_hwaddr(struct device *dev)
 {
-	static unsigned char hwaddr[ETHER_ADDR_LEN];
-	DWORD len;
-
-	if (DeviceIoControl(dev->tun_fd, TAP_IOCTL_GET_MAC, &hwaddr, sizeof(hwaddr), &hwaddr, sizeof(hwaddr), &len, NULL) == 0) {
-		int errcode = GetLastError();
-
-		tuntap_log(TUNTAP_LOG_ERR, (const char *)formated_error(L"%1%0", errcode));
+	if (dev->sys != NULL) {
+		tuntap_log(TUNTAP_LOG_NOTICE, "Layer 3 devices have no hardware address");
 		return NULL;
-	} else {
-		char buf[128];
-
-		(void)_snprintf_s(buf, sizeof buf, sizeof buf, "MAC address: %.2x:%.2x:%.2x:%.2x:%.2x:%.2x", hwaddr[0], hwaddr[1], hwaddr[2], hwaddr[3],
-		                  hwaddr[4], hwaddr[5]);
-		tuntap_log(TUNTAP_LOG_DEBUG, buf);
 	}
-	return (char *)hwaddr;
+	return tuntap_tap_get_hwaddr(dev);
 }
 
 int
 tuntap_set_hwaddr(struct device *dev, const char *hwaddr)
 {
+	(void)dev;
+	(void)hwaddr;
 	tuntap_log(TUNTAP_LOG_NOTICE, "Your system does not support tuntap_set_hwaddr()");
 	return -1;
-}
-
-static int
-tuntap_sys_set_updown(struct device *dev, ULONG flag)
-{
-	DWORD len;
-
-	if (DeviceIoControl(dev->tun_fd, TAP_IOCTL_SET_MEDIA_STATUS, &flag, sizeof(flag), &flag, sizeof(flag), &len, NULL) == 0) {
-		int errcode = GetLastError();
-
-		tuntap_log(TUNTAP_LOG_ERR, (const char *)formated_error(L"%1%0", errcode));
-		return -1;
-	} else {
-		char buf[32];
-
-		(void)_snprintf_s(buf, sizeof buf, sizeof buf, "Status: %s", flag ? "Up" : "Down");
-		tuntap_log(TUNTAP_LOG_DEBUG, buf);
-		return 0;
-	}
 }
 
 int
 tuntap_up(struct device *dev)
 {
-	ULONG flag;
-
-	flag = 1;
-	return tuntap_sys_set_updown(dev, flag);
+	if (dev->sys != NULL) {
+		return tuntap_wintun_set_admin(dev, 1);
+	}
+	return tuntap_tap_set_updown(dev, 1);
 }
 
 int
 tuntap_down(struct device *dev)
 {
-	ULONG flag;
-
-	flag = 0;
-	return tuntap_sys_set_updown(dev, flag);
+	if (dev->sys != NULL) {
+		return tuntap_wintun_set_admin(dev, 0);
+	}
+	return tuntap_tap_set_updown(dev, 0);
 }
 
 int
 tuntap_get_mtu(struct device *dev)
 {
-	ULONG mtu;
-	DWORD len;
-
-	if (DeviceIoControl(dev->tun_fd, TAP_IOCTL_GET_MTU, &mtu, sizeof(mtu), &mtu, sizeof(mtu), &len, NULL) == 0) {
-		int errcode = GetLastError();
-
-		tuntap_log(TUNTAP_LOG_ERR, (const char *)formated_error(L"%1%0", errcode));
-		return -1;
+	if (dev->sys != NULL) {
+		return tuntap_wintun_get_mtu(dev);
 	}
-	return mtu;
+	return tuntap_tap_get_mtu(dev);
 }
 
 int
 tuntap_set_mtu(struct device *dev, int mtu)
 {
-	(void)dev;
-	(void)mtu;
-	tuntap_log(TUNTAP_LOG_NOTICE, "Your system does not support tuntap_set_mtu()");
-	return -1;
+	if (dev->tun_fd == TUNFD_INVALID_VALUE) {
+		tuntap_log(TUNTAP_LOG_NOTICE, "Device is not started");
+		return 0;
+	}
+	if (dev->sys == NULL) {
+		tuntap_log(TUNTAP_LOG_NOTICE, "The TAP driver does not support setting the MTU");
+		return -1;
+	}
+	if (mtu <= 0) {
+		tuntap_log(TUNTAP_LOG_ERR, "Invalid parameter 'mtu'");
+		return -1;
+	}
+	return tuntap_wintun_set_mtu(dev, mtu);
 }
 
 int
 tuntap_sys_set_ipv4(struct device *dev, t_tun_in_addr *s, uint32_t mask)
 {
-	IPADDR psock[4];
-	DWORD len;
-
-	/* Address + Netmask */
-	psock[0] = s->S_un.S_addr;
-	psock[1] = mask;
-	/* DHCP server address (We don't want it) */
-	psock[2] = 0;
-	/* DHCP lease time */
-	psock[3] = 0;
-
-	if (DeviceIoControl(dev->tun_fd, TAP_IOCTL_CONFIG_DHCP_MASQ, &psock, sizeof(psock), &psock, sizeof(psock), &len, NULL) == 0) {
-		int errcode = GetLastError();
-
-		tuntap_log(TUNTAP_LOG_ERR, (const char *)formated_error(L"%1%0", errcode));
-		return -1;
+	if (dev->sys != NULL) {
+		return tuntap_wintun_set_ipv4(dev, s, mask);
 	}
-	return 0;
+	return tuntap_tap_set_ipv4(dev, s, mask);
 }
 
 int
 tuntap_sys_set_ipv6(struct device *dev, t_tun_in6_addr *s, uint32_t mask)
 {
-	(void)dev;
-	(void)s;
-	(void)mask;
+	if (dev->sys != NULL) {
+		return tuntap_wintun_set_ipv6(dev, s, mask);
+	}
 	tuntap_log(TUNTAP_LOG_NOTICE, "Your system does not support tuntap_sys_set_ipv6()");
 	return -1;
 }
@@ -355,140 +193,57 @@ tuntap_sys_set_ipv6(struct device *dev, t_tun_in6_addr *s, uint32_t mask)
 int
 tuntap_read(struct device *dev, void *buf, size_t size)
 {
-	OVERLAPPED overlapped;
-	memset(&overlapped, 0, sizeof(OVERLAPPED));
-
-	BOOL ok = ReadFile(dev->tun_fd, buf, (DWORD)size, NULL, &overlapped);
-
-	int errcode = GetLastError();
-	if (!ok && errcode != ERROR_IO_PENDING) {
-		tuntap_log(TUNTAP_LOG_ERR, (const char *)formated_error(L"%1%0", errcode));
-		return -1;
+	if (dev->sys != NULL) {
+		return tuntap_wintun_read_blocking(dev, buf, size);
 	}
-
-	DWORD len;
-	if (!GetOverlappedResult(dev->tun_fd, &overlapped, &len, TRUE)) {
-		tuntap_log(TUNTAP_LOG_ERR, (const char *)formated_error(L"%1%0", errcode));
-		return -1;
-	}
-
-	return (int)len;
-}
-
-static int
-wait_completion_or_timeout(HANDLE fd, OVERLAPPED *overlapped, int timeout_ms)
-{
-	// An operation is pending (either a read or a write),
-	// so wait until either it completes or the timeout
-	// triggers. If timeout_ms < 0, then don't set a timeout.
-
-	DWORD timeout;
-	if (timeout_ms < 0) {
-		timeout = INFINITE;
-	} else {
-		timeout = timeout_ms;
-	}
-
-	DWORD len;
-	BOOL ok = GetOverlappedResultEx(fd, overlapped, &len, timeout, FALSE);
-	if (!ok) {
-		int errcode = GetLastError();
-		if (errcode == ERROR_IO_INCOMPLETE || errcode == WAIT_TIMEOUT) {
-			CancelIo(fd);
-		} else {
-			tuntap_log(TUNTAP_LOG_ERR, (const char *)formated_error(L"%1%0", errcode));
-		}
-		return -1;
-	}
-
-	return (int)len;
+	return tuntap_tap_io(dev, buf, size, -1, 0);
 }
 
 int
 tuntap_read_tm(struct device *dev, void *buf, size_t size, int timeout_ms)
 {
-	BOOL ok;
-	DWORD len;
-	OVERLAPPED overlapped;
-	memset(&overlapped, 0, sizeof(overlapped));
-
-	ok = ReadFile(dev->tun_fd, buf, (DWORD)size, &len, &overlapped);
-	if (ok) {
-		return (int)len; // Operation resolved immediately
+	if (dev->sys != NULL) {
+		return tuntap_wintun_read(dev, buf, size, timeout_ms);
 	}
-
-	int errcode = GetLastError();
-	if (errcode != ERROR_IO_PENDING) {
-		// Couldn't start the read operation
-		tuntap_log(TUNTAP_LOG_ERR, (const char *)formated_error(L"%1%0", errcode));
-		return -1;
-	}
-
-	return wait_completion_or_timeout(dev->tun_fd, &overlapped, timeout_ms);
+	return tuntap_tap_io(dev, buf, size, timeout_ms, 0);
 }
 
 int
 tuntap_write(struct device *dev, void *buf, size_t size)
 {
-	OVERLAPPED overlapped;
-	memset(&overlapped, 0, sizeof(OVERLAPPED));
-
-	BOOL ok = WriteFile(dev->tun_fd, buf, (DWORD)size, NULL, &overlapped);
-
-	int errcode = GetLastError();
-	if (!ok && errcode != ERROR_IO_PENDING) {
-		tuntap_log(TUNTAP_LOG_ERR, (const char *)formated_error(L"%1%0", errcode));
-		return -1;
+	if (dev->sys != NULL) {
+		return tuntap_wintun_write(dev, buf, size);
 	}
-
-	DWORD len;
-	if (!GetOverlappedResult(dev->tun_fd, &overlapped, &len, TRUE)) {
-		tuntap_log(TUNTAP_LOG_ERR, (const char *)formated_error(L"%1%0", errcode));
-		return -1;
-	}
-
-	return (int)len;
+	return tuntap_tap_io(dev, buf, size, -1, 1);
 }
 
 int
 tuntap_write_tm(struct device *dev, void *buf, size_t size, int timeout_ms)
 {
-	int errcode;
-	BOOL ok;
-	DWORD len;
-	OVERLAPPED overlapped;
-	memset(&overlapped, 0, sizeof(overlapped));
-
-	ok = WriteFile(dev->tun_fd, buf, (DWORD)size, &len, &overlapped);
-	if (ok) {
-		return (int)len; // Write operation completed immediately
+	if (dev->sys != NULL) {
+		return tuntap_wintun_write(dev, buf, size);
 	}
-
-	errcode = GetLastError();
-	if (errcode != ERROR_IO_PENDING) {
-		// Couldn't start write operation at all
-		tuntap_log(TUNTAP_LOG_ERR, (const char *)formated_error(L"%1%0", errcode));
-		return -1;
-	}
-
-	return wait_completion_or_timeout(dev->tun_fd, &overlapped, timeout_ms);
+	return tuntap_tap_io(dev, buf, size, timeout_ms, 1);
 }
 
 int
 tuntap_get_readable(struct device *dev)
 {
-	(void)dev;
-	tuntap_log(TUNTAP_LOG_NOTICE, "Your system does not support tuntap_get_readable()");
-	return -1;
+	if (dev->sys == NULL) {
+		tuntap_log(TUNTAP_LOG_NOTICE, "Your system does not support tuntap_get_readable()");
+		return -1;
+	}
+	return tuntap_wintun_get_readable(dev);
 }
 
 int
 tuntap_set_nonblocking(struct device *dev, int set)
 {
-	(void)dev;
-	(void)set;
-	tuntap_log(TUNTAP_LOG_NOTICE, "Your system does not support tuntap_set_nonblocking()");
-	return -1;
+	if (dev->sys == NULL) {
+		tuntap_log(TUNTAP_LOG_NOTICE, "Your system does not support tuntap_set_nonblocking()");
+		return -1;
+	}
+	return tuntap_wintun_set_nonblocking(dev, set);
 }
 
 int

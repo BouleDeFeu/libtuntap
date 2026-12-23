@@ -37,11 +37,11 @@ systems.
    * OpenBSD;
    * Linux;
    * NetBSD;
-   * Darwin (up to High Sierra).
+   * Darwin (up to High Sierra);
+   * Windows (TUN via wintun, TAP via tap-windows).
 
 #### Current Porting Efforts
 
-   * Windows;
    * FreeBSD.
 
 ## Install
@@ -130,7 +130,12 @@ which is a third-party kext.
 
 ### Notes for Windows users
 
-You need to install the tap-windows driver provided by the [OpenVPN project](https://openvpn.net/index.php/open-source/downloads.html).
+For TUN devices (tunnel mode) the library uses the [wintun](https://www.wintun.net/)
+driver. `wintun.dll` is loaded at runtime and self-installs the driver on first
+use; creating an adapter requires an elevated (Administrator) process.
+
+For TAP devices (ethernet mode) you need to install the tap-windows driver
+provided by the [OpenVPN project](https://openvpn.net/index.php/open-source/downloads.html).
 
 ## Contributing
 

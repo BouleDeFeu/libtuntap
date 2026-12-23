@@ -54,11 +54,28 @@ if(WIN32)
 
     # Windows specific source files
     # -----------------------------
-    target_sources(tuntap PRIVATE tuntap-windows.c)
+    # tuntap-windows.c is the dispatch layer; the two backends implement
+    # TUN (wintun) and TAP (legacy OpenVPN) respectively. tuntap-windows.h
+    # is the private backend interface and is not installed.
+    target_sources(tuntap PRIVATE
+        tuntap-windows.c tuntap-windows.h
+        tuntap-windows-wintun.c
+        tuntap-windows-tap.c)
+
+    # Wintun support (https://www.wintun.net)
+    # ----------------------------------------
+    # wintun.dll is not a link-time dependency: the wintun backend loads it
+    # at runtime with LoadLibrary. The dll must be distributed alongside the
+    # final application, see the install rules. The pinned distribution is
+    # fetched by the shared module (single source of truth for the version).
+    include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/wintun.cmake)
+    tuntap_setup_wintun()
+    target_include_directories(tuntap PRIVATE ${WINTUN_DIR}/include)
 
     # Windows specific dependencies
     # -----------------------------
     target_link_libraries(tuntap PUBLIC ws2_32)
+    target_link_libraries(tuntap PRIVATE iphlpapi)
 endif(WIN32)
 
 # OS specific things
@@ -115,6 +132,12 @@ install(FILES
       "${CMAKE_CURRENT_BINARY_DIR}/tuntap-config-version.cmake"
     DESTINATION lib/cmake/tuntap
 )
+
+# Wintun dll, loaded at runtime by the wintun backend
+if(WIN32)
+    install(PROGRAMS ${WINTUN_DLL}
+        DESTINATION bin)
+endif()
 
 # Tests rules
 # -----------

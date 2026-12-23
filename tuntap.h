@@ -32,7 +32,7 @@
 #define TUNTAP_LOG_INFO 0x0002
 #define TUNTAP_LOG_NOTICE 0x0004
 #define TUNTAP_LOG_WARN 0x0008
-#define TUNTAP_LOG_ERR 0x0016
+#define TUNTAP_LOG_ERR 0x0010
 
 /* Versioning: 0xMMmm, with 'M' for major and 'm' for minor */
 #define TUNTAP_VERSION_MAJOR 0

@@ -7,33 +7,31 @@
 #include <windows.h>
 #endif
 
+#include "test_admin.h"
 #include "tuntap.h"
 
-/*
- * This test seems to pass on Windows, but it's not true.
- * tuntap_up() should be call _after_ tuntap_set_ip(), as in test17.c
- *
- * Fuck.
- */
 int
 main(void)
 {
 	int ret;
+	int mtu;
 	struct device *dev;
 
 	ret = 0;
+	TEST_REQUIRE_ADMIN();
 	dev = tuntap_init();
-	if (tuntap_start(dev, TUNTAP_MODE_ETHERNET, TUNTAP_ID_ANY) == -1) {
+	if (tuntap_start(dev, TUNTAP_MODE_TUNNEL, TUNTAP_ID_ANY) == -1) {
 		ret = 1;
 		goto clean;
 	}
 
-	if (tuntap_up(dev) == -1) {
+	if (tuntap_set_mtu(dev, 1400) == -1) {
 		ret = 1;
 		goto clean;
 	}
 
-	if (tuntap_set_ip(dev, "fe80:1:2:3:4:5:6:7", 64) == -1) {
+	mtu = tuntap_get_mtu(dev);
+	if (mtu != 1400) {
 		ret = 1;
 	}
 

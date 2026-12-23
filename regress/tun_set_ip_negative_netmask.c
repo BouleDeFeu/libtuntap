@@ -7,6 +7,7 @@
 #include <windows.h>
 #endif
 
+#include "test_admin.h"
 #include "tuntap.h"
 
 int
@@ -14,12 +15,13 @@ main(void)
 {
 	struct device *dev;
 
+	TEST_REQUIRE_ADMIN();
 	dev = tuntap_init();
 	if (tuntap_start(dev, TUNTAP_MODE_TUNNEL, TUNTAP_ID_ANY) == -1) {
 		return 1;
 	}
 
-	if (tuntap_set_ip(dev, NULL, 24) == -1) {
+	if (tuntap_set_ip(dev, "1.2.3.4", -2) == -1) {
 		tuntap_destroy(dev);
 		return 0;
 	}
